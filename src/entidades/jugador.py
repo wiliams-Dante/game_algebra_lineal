@@ -69,13 +69,12 @@ class Jugador:
             self.estado = Jugador.ESTADO_QUIETO
 
         if self.estado in Jugador.ESTADOS_BLOQUEANTES:
+            self.velocidad.x = 0                          # ← NUEVO: no deslizar durante ataque
             self.velocidad.y += self.gravedad * dt
             self.posicion = self.posicion + self.velocidad * dt
             self._resolver_colisiones(plataformas)
-            if self.apoyado:
-                self.velocidad.x = 0
             return
-        
+
         vx = 0.0
         if input_jugador.get("izq", False): vx -= 1
         if input_jugador.get("der", False): vx += 1
@@ -140,8 +139,8 @@ class Jugador:
                     self.velocidad = self.velocidad - d * vn
 
             if d.y < -0.5:
-                self.apoyado = True  
-                   
+                self.apoyado = True
+
     def _actualizar_estado(self):
         if not self.esta_vivo(): self.estado = Jugador.ESTADO_MUERE
         elif not self.apoyado:
@@ -174,14 +173,14 @@ class Jugador:
     def golpear(self, otro) -> bool:
         """Intenta golpear a otro jugador. Retorna True si conectó."""
         if not self.puede_golpear(): return False
-        
+
         self.tiempo_golpe = self.cooldown_golpe
         self.estado = Jugador.ESTADO_ATAQUE_NORMAL
-        
+
         d = otro.posicion - self.posicion
         mirada = Vector(self.direccion_mirada, 0)
         alcance = self.radio + otro.radio + 0.5
-        
+
         if d.magnitud() <= alcance and d.producto_punto(mirada) > 0:
             otro.recibir_dano(self.ataque)
             return True

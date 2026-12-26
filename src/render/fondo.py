@@ -4,6 +4,43 @@ import random
 import math
 from variables import PARTICULAS_COLORES, COLOR_01, COLOR_25
 
+# ==================================================
+# CACHE DE SURFACES (optimización de rendimiento)
+# Evita crear surfaces SRCALPHA nuevas cada frame.
+# ==================================================
+_cache_surfs = {}
+_cache_capa_oscura = None
+
+def _get_surf_particula(color, tamaño, glow=False):
+    """
+    Devuelve un surface pre-renderizado (alpha 255) para la partícula.
+    Se cachea por (color, tamaño, glow). Solo hay ~20 combinaciones únicas.
+    """
+    key = (color, tamaño, glow)
+    surf = _cache_surfs.get(key)
+    if surf is None:
+        if glow:
+            gs = tamaño * 3
+            surf = pygame.Surface((gs * 2, gs * 2), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*color, 255), (gs, gs), gs)
+        else:
+            surf = pygame.Surface((tamaño * 2, tamaño * 2), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*color, 255), (tamaño, tamaño), tamaño)
+        _cache_surfs[key] = surf
+    return surf
+
+def _get_capa_oscura(ANCHO, ALTO):
+    """Cachea la capa oscura semitransparente (se crea una vez)."""
+    global _cache_capa_oscura
+    if _cache_capa_oscura is None or _cache_capa_oscura.get_size() != (ANCHO, ALTO):
+        _cache_capa_oscura = pygame.Surface((ANCHO, ALTO))
+        _cache_capa_oscura.set_alpha(100)
+        _cache_capa_oscura.fill(COLOR_25)
+    return _cache_capa_oscura
+
+# ==================================================
+# PARTÍCULAS
+# ==================================================
 class _Particula:
     def __init__(self, ancho, alto):
         self.ancho = ancho
@@ -36,6 +73,9 @@ class _Particula:
             self.vida <= 0):
             self.reiniciar(primera_vez=False)
 
+# ==================================================
+# CARGA Y DIBUJO
+# ==================================================
 def cargar_capas_fondo(ANCHO, ALTO):
     def cargar_capa(nombre_archivo):
         try:
@@ -58,7 +98,7 @@ def crear_particulas(ANCHO, ALTO, cantidad=80):
     return [_Particula(ANCHO, ALTO) for _ in range(cantidad)]
 
 def dibujar_fondo(pantalla, camara_x, particulas, capas_fondo, ESCALA, ANCHO, ALTO, dt):
-    # Noche profunda violeta
+    # Noche profunda
     pantalla.fill(COLOR_01)
     for imagen, factor in capas_fondo:
         if imagen:
@@ -79,16 +119,17 @@ def dibujar_fondo(pantalla, camara_x, particulas, capas_fondo, ESCALA, ANCHO, AL
                 alpha = int(((p.vida_max - p.vida) / 1.0) * 255)
 
             glow_alpha = int(alpha * 0.20)
-            glow_size = p.tamaño * 3
-            surf_glow = pygame.Surface((glow_size * 2, glow_size * 2), pygame.SRCALPHA)
-            pygame.draw.circle(surf_glow, (*p.color, glow_alpha), (glow_size, glow_size), glow_size)
-            pantalla.blit(surf_glow, (p.x - glow_size, p.y - glow_size))
 
-            surf = pygame.Surface((p.tamaño * 2, p.tamaño * 2), pygame.SRCALPHA)
-            pygame.draw.circle(surf, (*p.color, alpha), (p.tamaño, p.tamaño), p.tamaño)
+            # Glow (surface cacheado + set_alpha como multiplicador)
+            gs = p.tamaño * 3
+            surf_glow = _get_surf_particula(p.color, p.tamaño, glow=True)
+            surf_glow.set_alpha(glow_alpha)
+            pantalla.blit(surf_glow, (p.x - gs, p.y - gs))
+
+            # Core
+            surf = _get_surf_particula(p.color, p.tamaño, glow=False)
+            surf.set_alpha(alpha)
             pantalla.blit(surf, (p.x - p.tamaño, p.y - p.tamaño))
 
-    capa_oscura = pygame.Surface((ANCHO, ALTO))
-    capa_oscura.set_alpha(100)
-    capa_oscura.fill(COLOR_25)
-    pantalla.blit(capa_oscura, (0, 0))
+    # Capa oscura cacheada
+    pantalla.blit(_get_capa_oscura(ANCHO, ALTO), (0, 0))

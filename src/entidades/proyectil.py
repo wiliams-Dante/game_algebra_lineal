@@ -8,8 +8,8 @@ class Proyectil:
     # El hitbox es un circulo de radio `radio`, centrado SIEMPRE
     # en `posicion`. No hay offset: el hitbox coincide con el centro.
     #
-    # Sin dueno: el proyectil puede danar a cualquiera, incluido
-    # quien lo disparo.
+    # Con dueno: el proyectil NO danara a quien lo disparo,
+    # pero SI puede danar a cualquier otro jugador.
     #
     # Sin pygame: solo algebra y estado del juego.
 
@@ -17,7 +17,8 @@ class Proyectil:
                  dano: float,
                  velocidad: float,
                  radio: float,
-                 tiempo_vida: float):
+                 tiempo_vida: float,
+                 owner=None):
         # --- Algebra ---
         self.posicion = posicion
         self.direccion = direccion.normalizar()
@@ -30,6 +31,7 @@ class Proyectil:
         self.dano = dano
         self.tiempo_vida = tiempo_vida
         self.vivo = True
+        self.owner = owner          # ← NUEVO: quién lo disparó
 
     # ---------- Ciclo de vida ----------
 
@@ -45,6 +47,9 @@ class Proyectil:
     # ---------- Colisiones ----------
 
     def colisiona_con(self, jugador) -> bool:
+        # No colisiona con su propio dueno
+        if jugador is self.owner:
+            return False
         # Colision circulo-circulo:
         # ||posicion - jugador.posicion|| <= radio + jugador.radio
         d = (self.posicion - jugador.posicion).magnitud()

@@ -4,6 +4,12 @@ import os
 from variables import SPRITE_FALLBACK
 
 class Animador:
+    # Estados one-shot: al terminar el ciclo se marca `terminado = True`
+    #   - "muere"    → se queda en el último frame (no cicla)
+    #   - ataques    → cicla visualmente pero marca terminado
+    # Estados loop: nunca marcan `terminado` (quieto, movimiento, etc.)
+    ESTADOS_ONE_SHOT = ("ataque_normal", "ataque_distancia")
+
     def __init__(self, ruta_base, fps_animacion=12, tamaño=(120, 120)):
         self.fps_animacion = fps_animacion
         self.duracion_frame = 1.0 / fps_animacion
@@ -70,10 +76,18 @@ class Animador:
 
             if self.indice_frame >= len(frames):
                 if estado == "muere":
+                    # Se queda en el último frame y marca terminado
                     self.indice_frame = len(frames) - 1
-                else:
+                    self.terminado = True
+                elif estado in self.ESTADOS_ONE_SHOT:
+                    # Cicla visualmente pero marca terminado (para que main.py
+                    # sepa que puede salir del estado bloqueante)
                     self.indice_frame = 0
-                self.terminado = True
+                    self.terminado = True
+                else:
+                    # Estados loop (quieto, movimiento, asciende, desciende, recibe_dano)
+                    # Reinicia frame pero NO marca terminado
+                    self.indice_frame = 0
 
     def dibujar(self, pantalla, posicion_pantalla, direccion_mirada):
         frames = self.animaciones.get(self._estado_actual, self.animaciones["quieto"])

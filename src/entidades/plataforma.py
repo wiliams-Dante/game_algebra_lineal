@@ -56,8 +56,10 @@ class Plataforma:
         # Pasa por el origen  =>  subespacio vectorial.
         return self.pasa_por_origen()
 
-    def es_subespacio_afin_propio(self) -> bool:
-        # Subespacio afin que NO es vectorial: esta trasladado.
+    def es_subespacio_afin_no_vectorial(self) -> bool:
+        # Subespacio afin que NO es vectorial: recta trasladada (origen != 0).
+        # OJO: "afin propio" en algebra lineal significa otra cosa
+        # (subespacio afin estricto que no es el espacio total).
         return not self.pasa_por_origen()
 
     def __repr__(self) -> str:

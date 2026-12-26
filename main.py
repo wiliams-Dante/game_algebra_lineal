@@ -3,6 +3,7 @@ import pygame
 import random
 import math
 from src.algebra.vector import Vector
+from src.algebra.base import Base2D
 from src.entidades.jugador import Jugador
 from src.entidades.plataforma import Plataforma
 from src.entidades.proyectil import Proyectil
@@ -10,15 +11,13 @@ from src.render import graficos as G
 from src.render import fondo as F
 from src.render.animador import Animador
 
-from src.render.graficos import ANCHO, ALTO, ESCALA, FPS
-
 # ==================================================
 # CONFIGURACIÓN E IMPORTS DE COLORES
 # ==================================================
 from variables import (
     DEBUG_HITBOX, LIMITE_IZQ, LIMITE_DER,
     ANCHO, ALTO, ESCALA, FPS,
-    COLOR_01, COLOR_02, COLOR_03, COLOR_08,
+    COLOR_01, COLOR_02, COLOR_03, COLOR_07, COLOR_08, COLOR_09,
     COLOR_11, COLOR_12, COLOR_13, COLOR_14, COLOR_15,
     COLOR_16, COLOR_19, COLOR_20,
     COLOR_25, COLOR_26, COLOR_27, COLOR_28,
@@ -52,8 +51,35 @@ PLATAFORMAS = [
 ]
 
 # ==================================================
-# SISTEMA DE CHISPAS
+# SISTEMA DE CHISPAS (con cache de surfaces)
 # ==================================================
+_chispa_cache = {}
+
+def _get_chispa_surf(color, tamaño, brillante=False, glow=False):
+    """
+    Cache de surfaces para chispas. Evita crear SRCALPHA cada frame.
+    - glow=True:    halo grande (color original)
+    - brillante=True:  core con color amplificado (color_brillante)
+    - ambos False:  core con color original
+    """
+    key = (color, tamaño, brillante, glow)
+    surf = _chispa_cache.get(key)
+    if surf is None:
+        if glow:
+            gs = tamaño * 4
+            surf = pygame.Surface((gs * 2, gs * 2), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*color, 255), (gs, gs), gs)
+        else:
+            if brillante:
+                c = tuple(min(255, int(v * 1.4 + 30)) for v in color)
+            else:
+                c = color
+            surf = pygame.Surface((tamaño * 2, tamaño * 2), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*c, 255), (tamaño, tamaño), tamaño)
+        _chispa_cache[key] = surf
+    return surf
+
+
 class Chispa:
     def __init__(self, x, y, color, vida_escala=1.0):
         self.x = x
@@ -63,7 +89,6 @@ class Chispa:
         self.vida_max = random.uniform(1.0, 2.0) * vida_escala
         self.vida = self.vida_max
         self.color = color
-        self.color_brillante = tuple(min(255, int(c * 1.4 + 30)) for c in color)
         self.tamaño = random.randint(2, 3)
 
     def actualizar(self, dt):
@@ -75,13 +100,16 @@ class Chispa:
         if self.vida > 0:
             alpha = int(max(0, self.vida / self.vida_max) * 255)
             glow_alpha = int(alpha * 0.5)
-            glow_size = self.tamaño * 4
-            surf_glow = pygame.Surface((glow_size * 2, glow_size * 2), pygame.SRCALPHA)
-            pygame.draw.circle(surf_glow, (*self.color, glow_alpha), (glow_size, glow_size), glow_size)
-            pantalla.blit(surf_glow, (self.x - glow_size, self.y - glow_size))
 
-            surf = pygame.Surface((self.tamaño * 2, self.tamaño * 2), pygame.SRCALPHA)
-            pygame.draw.circle(surf, (*self.color_brillante, alpha), (self.tamaño, self.tamaño), self.tamaño)
+            # Glow (surface cacheado + set_alpha multiplicador)
+            gs = self.tamaño * 4
+            surf_glow = _get_chispa_surf(self.color, self.tamaño, glow=True)
+            surf_glow.set_alpha(glow_alpha)
+            pantalla.blit(surf_glow, (self.x - gs, self.y - gs))
+
+            # Core (brillante)
+            surf = _get_chispa_surf(self.color, self.tamaño, brillante=True)
+            surf.set_alpha(alpha)
             pantalla.blit(surf, (self.x - self.tamaño, self.y - self.tamaño))
 
 chispas = []
@@ -111,7 +139,8 @@ def dibujar_plataformas(win):
         p2_px = G.a_pantalla(Vector(plat.extremo_final().x, -plat.extremo_final().y))
         grosor_px = int(plat.grosor * ESCALA)
         x_rect = min(p1_px[0], p2_px[0])
-        y_rect = p1_px[1]
+        # Centrar el rectángulo respecto a la línea del segmento
+        y_rect = p1_px[1] - grosor_px // 2
         ancho_rect = abs(p2_px[0] - p1_px[0])
         radio = max(1, int(4 * G.ESCALA_GLOBAL))
 
@@ -166,6 +195,93 @@ def dibujar_proyectiles(win, proyectiles):
         win.pantalla.blit(img, img.get_rect(center=pos_px))
 
 # ==================================================
+# CAMBIO DE BASE: plataforma más cercana + coordenadas
+# ==================================================
+def plataforma_mas_cercana(pos):
+    """Devuelve (plat, distancia, indice) de la plataforma más cercana al punto."""
+    best, best_d, best_i = None, float('inf'), -1
+    for i, p in enumerate(PLATAFORMAS):
+        d = p.distancia_al_segmento(pos)
+        if d < best_d:
+            best_d, best, best_i = d, p, i
+    return best, best_d, best_i
+
+def coords_en_base_plataforma(pos, plat):
+    """
+    Coordenadas de `pos` en la base afín {plat.origen; direccion, normal}:
+        pos = plat.origen + c1·direccion + c2·normal
+    Devuelve (c1, c2) o None si la base no es válida.
+    """
+    base = Base2D(plat.direccion, plat.normal())
+    rel = pos - plat.origen
+    c = base.cambiar_de_base(rel)
+    return (c.x, c.y) if c else None
+
+# ==================================================
+# DEBUG: VECTORES DEL PERSONAJE (cuando DEBUG_HITBOX=True)
+# ==================================================
+def dibujar_vectores_jugador(win, jug, col_vel, col_mir):
+    """
+    Dibuja sobre el jugador:
+      - Velocidad total       (color col_vel)
+      - Dirección de mirada   (color col_mir)
+      - Componente X de vel   (coral)   → base canónica î
+      - Componente Y de vel   (carmesí) → base canónica ĵ
+    Descomposición: v = vx·î + vy·ĵ
+    """
+    pos_s = Vector(jug.posicion.x, -jug.posicion.y)
+    escala_vel = 0.20
+
+    vel_s = Vector(jug.velocidad.x, -jug.velocidad.y) * escala_vel
+    if vel_s.magnitud() > 0.02:
+        G.flecha(win.pantalla, pos_s, vel_s, col_vel, grosor=3, radio_punta=4)
+
+    mirada = Vector(jug.direccion_mirada * 0.45, 0)
+    G.flecha(win.pantalla, pos_s, mirada, col_mir, grosor=2, radio_punta=3)
+
+    if vel_s.magnitud() > 0.05:
+        vx_s = Vector(vel_s.x, 0)
+        vy_s = Vector(0, vel_s.y)
+        if abs(vx_s.x) > 0.01:
+            G.flecha(win.pantalla, pos_s, vx_s, COLOR_15, grosor=2, radio_punta=3)
+        if abs(vy_s.y) > 0.01:
+            G.flecha(win.pantalla, pos_s, vy_s, COLOR_13, grosor=2, radio_punta=3)
+
+# ==================================================
+# DEBUG: LÍNEAS INFINITAS DE LAS PLATAFORMAS (subespacios afines)
+# ==================================================
+def dibujar_lineas_infinitas_plataformas(win):
+    """
+    Con H activo: extiende cada plataforma a la recta infinita que la contiene.
+    Visualiza que cada plataforma es un segmento de un subespacio afín
+    { origen + t·direccion : t ∈ ℝ }, no solo t ∈ [0, longitud].
+    """
+    L = 40.0
+    for plat in PLATAFORMAS:
+        a_world = plat.origen + plat.direccion * (-L)
+        b_world = plat.origen + plat.direccion * L
+        a_s = Vector(a_world.x, -a_world.y)
+        b_s = Vector(b_world.x, -b_world.y)
+        G.linea_discontinua(win.pantalla, a_s, b_s, COLOR_03, dash=4, gap=8)
+
+# ==================================================
+# DEBUG: BASE DE LA PLATAFORMA (direccion + normal)
+# ==================================================
+def dibujar_base_plataforma(win, plat, escala=1.5):
+    """
+    Dibuja la base {direccion, normal} de la plataforma desde su origen.
+      Azul    = direccion (vector generador del subespacio afín)
+      Magenta = normal    (vector perpendicular, eje ortogonal)
+    """
+    orig_s = Vector(plat.origen.x, -plat.origen.y)
+    dir_s  = Vector(plat.direccion.x, -plat.direccion.y) * escala
+    n = plat.normal()
+    norm_s = Vector(n.x, -n.y) * escala
+
+    G.flecha(win.pantalla, orig_s, dir_s,  COLOR_07, grosor=2, radio_punta=4)
+    G.flecha(win.pantalla, orig_s, norm_s, COLOR_14, grosor=2, radio_punta=4)
+
+# ==================================================
 # DIBUJO DEL JUEGO
 # ==================================================
 def dibujar_juego(win, camara_x, camara_y, particulas, capas_fondo, p1, p2, animador_p1, animador_p2, proyectiles, dt, shake_mag):
@@ -193,8 +309,68 @@ def dibujar_juego(win, camara_x, camara_y, particulas, capas_fondo, p1, p2, anim
         for proj in proyectiles:
             pygame.draw.circle(win.pantalla, COLOR_19, G.a_pantalla(Vector(proj.posicion.x, -proj.posicion.y)), int(proj.radio * ESCALA), 2)
 
+        dibujar_lineas_infinitas_plataformas(win)
+
+        for jug in (p1, p2):
+            plat, _, _ = plataforma_mas_cercana(jug.posicion)
+            if plat is not None:
+                dibujar_base_plataforma(win, plat)
+
+        dibujar_vectores_jugador(win, p1, COLOR_26, COLOR_11)
+        dibujar_vectores_jugador(win, p2, COLOR_27, COLOR_12)
+
 # ==================================================
-# BARRA DE VIDA (SOLO CAPA 1)
+# PANEL DE POSICIONES + CAMBIO DE BASE (solo con H)
+# ==================================================
+def dibujar_panel_posiciones(win, p1, p2):
+    f_tit = G.fuente(19, bold=True)
+    f     = G.fuente(17)
+    f_sub = G.fuente(16)
+
+    margen = int(15 * G.ESCALA_GLOBAL)
+    w = int(420 * G.ESCALA_GLOBAL)
+    h = int(285 * G.ESCALA_GLOBAL)
+    x0 = margen
+    y0 = ALTO - h - margen
+
+    panel = pygame.Surface((w, h), pygame.SRCALPHA)
+    panel.fill((*COLOR_02, 225))
+    win.pantalla.blit(panel, (x0, y0))
+    pygame.draw.rect(win.pantalla, COLOR_03, (x0, y0, w, h), 1, border_radius=6)
+
+    pad = int(14 * G.ESCALA_GLOBAL)
+    y = y0 + pad
+
+    win.pantalla.blit(f_tit.render("POSICIONES + CAMBIO DE BASE", True, COLOR_11), (x0 + pad, y))
+    y += int(30 * G.ESCALA_GLOBAL)
+
+    for jug, col, name in [(p1, COLOR_26, "P1"), (p2, COLOR_27, "P2")]:
+        win.pantalla.blit(
+            f.render(f"{name}  B_c: ({jug.posicion.x:+7.2f}, {jug.posicion.y:+7.2f})", True, col),
+            (x0 + pad, y))
+        y += int(24 * G.ESCALA_GLOBAL)
+
+        plat, dist, idx = plataforma_mas_cercana(jug.posicion)
+        if plat is not None:
+            coords = coords_en_base_plataforma(jug.posicion, plat)
+            if coords:
+                c1, c2 = coords
+                win.pantalla.blit(
+                    f_sub.render(f"     B_p: ({c1:+7.2f}, {c2:+7.2f})  plat#{idx+1}", True, COLOR_15),
+                    (x0 + pad, y))
+                y += int(23 * G.ESCALA_GLOBAL)
+                win.pantalla.blit(
+                    f_sub.render(f"     dist: {dist:5.2f}  {'OK' if dist < jug.radio*2.5 else 'lejos'}", True, COLOR_09),
+                    (x0 + pad, y))
+                y += int(23 * G.ESCALA_GLOBAL)
+
+        win.pantalla.blit(
+            f_sub.render(f"     vel: ({jug.velocidad.x:+7.2f}, {jug.velocidad.y:+7.2f})", True, COLOR_09),
+            (x0 + pad, y))
+        y += int(30 * G.ESCALA_GLOBAL)
+
+# ==================================================
+# BARRA DE VIDA
 # ==================================================
 def dibujar_barra_glass(win, x, y, ancho, alto, porc, color_mid, es_p2=False):
     radio = max(3, alto // 2)
@@ -216,7 +392,7 @@ def dibujar_barra_glass(win, x, y, ancho, alto, porc, color_mid, es_p2=False):
     pygame.draw.rect(win.pantalla, COLOR_03, (x_rect, y, ancho_actual, alto), 2, border_radius=radio)
 
 # ==================================================
-# DIBUJO DEL HUD  (caras 120px, texto hacia extremos)
+# DIBUJO DEL HUD
 # ==================================================
 def dibujar_hud(win, p1, p2, vidas_p1, vidas_p2, ganador, vida_vis_p1, vida_vis_p2, estado_juego,
                 cara_p1_img, cara_p2_img):
@@ -231,13 +407,11 @@ def dibujar_hud(win, p1, p2, vidas_p1, vidas_p2, ganador, vida_vis_p1, vida_vis_
     gap = int(10 * G.ESCALA_GLOBAL)
     cara_w, cara_h = cara_p1_img.get_size()
 
-    # Texto justo debajo de la barra
     y_texto = y_barra + alto_barra + int(8 * G.ESCALA_GLOBAL)
+    # Desplazamiento del texto "Vidas" hacia el centro (negativo = hacia el centro)
+    desplazamiento = int(-125 * G.ESCALA_GLOBAL)
 
-    # Desplazamiento hacia los extremos (ajústalo a gusto: 50 = sutil, 100 = marcado)
-    desplazamiento = int(-125* G.ESCALA_GLOBAL)
-
-    # ---------------- P1: [cara][barra] ----------------
+    # P1
     p1_x_cara = margen
     p1_y_cara = y_barra + (alto_barra - cara_h) // 2
     p1_x_barra = p1_x_cara + cara_w + gap
@@ -250,7 +424,7 @@ def dibujar_hud(win, p1, p2, vidas_p1, vidas_p2, ganador, vida_vis_p1, vida_vis_
     p1_texto_centrado = p1_x_barra + (ancho_barra - txt_vidas_p1.get_width()) // 2
     win.pantalla.blit(txt_vidas_p1, (p1_texto_centrado - desplazamiento, y_texto))
 
-    # ---------------- P2: [barra][cara] ----------------
+    # P2
     p2_x_cara = ANCHO - margen - cara_w
     p2_y_cara = y_barra + (alto_barra - cara_h) // 2
     p2_x_barra = p2_x_cara - gap - ancho_barra
@@ -268,22 +442,29 @@ def dibujar_hud(win, p1, p2, vidas_p1, vidas_p2, ganador, vida_vis_p1, vida_vis_
         s_vic.set_alpha(180); s_vic.fill(COLOR_25)
         win.pantalla.blit(s_vic, (0, 0))
 
-        if ganador == "JUGADOR 1": color_base = COLOR_26
-        elif ganador == "JUGADOR 2": color_base = COLOR_27
-        else: color_base = COLOR_11
+        if ganador == "JUGADOR 1":
+            color_base = COLOR_26
+            texto_vic = "¡JUGADOR 1 GANA!"
+        elif ganador == "JUGADOR 2":
+            color_base = COLOR_27
+            texto_vic = "¡JUGADOR 2 GANA!"
+        else:
+            color_base = COLOR_11
+            texto_vic = "¡EMPATE!"
 
         color_ganador = G.pulso(color_base, t, 0.10, 1.8)
 
         f_big = G.fuente(70, bold=True)
-        txt_ganador = f_big.render(f"¡{ganador} GANA!", True, color_ganador)
+        txt_ganador = f_big.render(texto_vic, True, color_ganador)
         win.pantalla.blit(txt_ganador, txt_ganador.get_rect(center=(ANCHO // 2, ALTO // 2 - 30)))
 
         f_sub = G.fuente(28)
         txt_sub = f_sub.render("Presiona R para jugar de nuevo | ESC para salir", True, COLOR_08)
         win.pantalla.blit(txt_sub, txt_sub.get_rect(center=(ANCHO // 2, ALTO // 2 + 50)))
 
-
-
+# ==================================================
+# MAIN
+# ==================================================
 def main():
     global DEBUG_HITBOX
     win = G.Ventana("Álgebra Lineal en Videojuegos", ANCHO, ALTO, ANCHO, ESCALA, FPS)
@@ -291,7 +472,7 @@ def main():
     try:
         pygame.mixer.init()
         pygame.mixer.music.load("assets/audio/fondo_audio.mp3")
-        pygame.mixer.music.set_volume(0.25) # 5
+        pygame.mixer.music.set_volume(0.3)
         pygame.mixer.music.play(-1)
     except: pass
 
@@ -431,7 +612,11 @@ def main():
                     if p.estado == Jugador.ESTADO_ATAQUE_DISTANCIA and not p.proyectil_disparado:
                         if anim.indice_frame >= 5:
                             origen, direccion = p.crear_proyectil()
-                            nuevo_proyectil = Proyectil(origen, direccion, dano=15.0, velocidad=12.0, radio=0.37, tiempo_vida=4.0)
+                            nuevo_proyectil = Proyectil(
+                                origen, direccion,
+                                dano=15.0, velocidad=12.0, radio=0.37, tiempo_vida=4.0,
+                                owner=p,
+                            )
                             nuevo_proyectil.sprite = laser_img
                             nuevo_proyectil.mirando_izq = (p.direccion_mirada < 0)
                             nuevo_proyectil.estela = []
@@ -462,6 +647,7 @@ def main():
                 if animador_p1.ha_terminado() and p1.estado in Jugador.ESTADOS_BLOQUEANTES: p1.estado = Jugador.ESTADO_QUIETO
                 if animador_p2.ha_terminado() and p2.estado in Jugador.ESTADOS_BLOQUEANTES: p2.estado = Jugador.ESTADO_QUIETO
 
+                # --- Gestión de vidas y respawn (con EMPATE correcto) ---
                 if not p1.esta_vivo() and timer_respawn_p1 <= 0:
                     vidas_p1 -= 1; timer_respawn_p1 = 1.5
                 if timer_respawn_p1 > 0:
@@ -471,6 +657,10 @@ def main():
                             p1.reiniciar(Vector(-4.0, 4.0))
                             estado_juego = "respawn"; timer_estado = 1.5
                             jugador_respawneando = p1; target_zoom = 1.3
+                        elif vidas_p2 <= 0:
+                            # Ambos sin vidas → EMPATE
+                            ganador = "EMPATE"; jugador_ganador = None
+                            estado_juego = "ganador"
                         else:
                             ganador = "JUGADOR 2"; jugador_ganador = p2
                             estado_juego = "victoria"; timer_estado = 4.0; target_zoom = 1.1
@@ -484,12 +674,13 @@ def main():
                             p2.reiniciar(Vector(4.0, 4.0))
                             estado_juego = "respawn"; timer_estado = 1.5
                             jugador_respawneando = p2; target_zoom = 1.3
+                        elif vidas_p1 <= 0:
+                            # Ambos sin vidas → EMPATE
+                            ganador = "EMPATE"; jugador_ganador = None
+                            estado_juego = "ganador"
                         else:
                             ganador = "JUGADOR 1"; jugador_ganador = p1
                             estado_juego = "victoria"; timer_estado = 4.0; target_zoom = 1.1
-
-                if vidas_p1 <= 0 and vidas_p2 <= 0:
-                    ganador = "EMPATE"; estado_juego = "ganador"
 
         elif estado_juego == "respawn":
             timer_estado -= dt
@@ -584,6 +775,10 @@ def main():
 
         dibujar_hud(win, p1, p2, vidas_p1, vidas_p2, ganador, vida_vis_p1, vida_vis_p2, estado_juego,
                     cara_p1_img, cara_p2_img)
+
+        if DEBUG_HITBOX and estado_juego != "ganador":
+            dibujar_panel_posiciones(win, p1, p2)
+
         win.terminar_frame()
 
 if __name__ == "__main__":

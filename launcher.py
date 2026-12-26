@@ -57,7 +57,7 @@ def dibujar_caratula(pantalla, tiempo, particulas, capas_fondo):
         "Puelles Albarracin David", "Ramos Calderon Jose Rodrigo",
         "Stephanie Susan Vásquez Gorbeña", "Sullcapuma Ccallo Kevin Leonardo",
         "Surco Almiron Arturo Enmanuel", "Taipe Huanca Wiliams Yeferson",
-        "Yerson Dorregaray Chaco"
+        "Yerson Dorregaray Chaco", "Casas Rios Gabriel Mario"
     ]
 
     x_izq = CENTRO - int(390 * ESCALA_GLOBAL)

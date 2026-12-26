@@ -56,17 +56,20 @@ def configurar_camara_efectos(angulo, zoom):
     _cam_angulo = angulo
     _cam_zoom = zoom
 
-# --- MODIFICADO: a_pantalla ahora usa Base2D ---
+_cam_base_cache = None
+_cam_angulo_cache = None
+
 def a_pantalla(p):
+    global _cam_base_cache, _cam_angulo_cache
     p_relativo = p - _camara
-    
-    # Si hay rotación o zoom, aplicamos Cambio de Base
-    if _cam_angulo != 0.0 or _cam_zoom != 1.0:
-        c, s = math.cos(_cam_angulo), math.sin(_cam_angulo)
-        # Creamos la base de la cámara usando tu clase de Álgebra Lineal
-        base_cam = Base2D(Vector(c, s), Vector(-s, c))
-        p_relativo = base_cam.cambiar_de_base(p_relativo)
-        
+
+    if _cam_angulo != 0.0:
+        if _cam_base_cache is None or _cam_angulo_cache != _cam_angulo:
+            c, s = math.cos(_cam_angulo), math.sin(_cam_angulo)
+            _cam_base_cache = Base2D(Vector(c, s), Vector(-s, c))
+            _cam_angulo_cache = _cam_angulo
+        p_relativo = _cam_base_cache.cambiar_de_base(p_relativo)
+
     return (int(_origen.x + p_relativo.x * _escala * _cam_zoom),
             int(_origen.y - p_relativo.y * _escala * _cam_zoom))
 
@@ -165,6 +168,7 @@ class Ventana:
         
     def empezar_frame(self):
         dt = self.reloj.tick(self.fps) / 1000.0
+        dt = min(dt, 1.0 / 30.0)   
         teclas = pygame.key.get_pressed()
         eventos = list(pygame.event.get())
         for e in eventos:
